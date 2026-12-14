@@ -1031,4 +1031,250 @@ function getRemainingCooldownSecs() {
     if (elapsed < COOLDOWN_DURATION_MS) {
         return Math.ceil((COOLDOWN_DURATION_MS - elapsed) / 1000);
     } else {
-        localStorage.removeItem('
+        localStorage.removeItem('fashion_store_last_order_time');
+        return 0;
+    }
+}
+
+function showCooldownModal(remainingSecs) {
+    clearInterval(cooldownTimerInterval);
+    let currentRemaining = remainingSecs;
+
+    function updateDisplay() {
+        if (currentRemaining <= 0) {
+            clearInterval(cooldownTimerInterval);
+            closeCooldownModal();
+            localStorage.removeItem('fashion_store_last_order_time');
+            return;
+        }
+        const hrs = Math.floor(currentRemaining / 3600);
+        const mins = Math.floor((currentRemaining % 3600) / 60);
+        const secs = currentRemaining % 60;
+        const text = hrs > 0
+            ? `${toBnNumerals(hrs)} ঘণ্টা ${toBnNumerals(mins)} মিনিট ${toBnNumerals(secs)} সেকেন্ড`
+            : `${toBnNumerals(mins)} মিনিট ${toBnNumerals(secs)} সেকেন্ড`;
+        
+        const timerElem = document.getElementById('cooldown-timer-display');
+        if (timerElem) timerElem.innerText = text;
+        currentRemaining--;
+    }
+
+    updateDisplay();
+    cooldownTimerInterval = setInterval(updateDisplay, 1000);
+    document.getElementById('cooldown-modal').classList.add('active');
+}
+
+function closeCooldownModal() {
+    document.getElementById('cooldown-modal').classList.remove('active');
+    clearInterval(cooldownTimerInterval);
+}
+
+function sendOrderToTelegram(orderData) {
+    const token = (settings.telegram_bot_token || '').trim();
+    const chatId = (settings.telegram_chat_id || '').trim();
+    if (!token || !chatId) return;
+
+    let itemsText = '';
+    orderData.items.forEach((item, idx) => {
+        itemsText += `${idx + 1}. *${item.title}*
+   • কালার: ${item.color} | সাইজ: ${item.size}
+   • পরিমাণ: ${item.qty} টি | মূল্য: ৳${item.price * item.qty}
+`;
+    });
+
+    let paymentDetails = `💳 *পেমেন্ট পদ্ধতি:* ${orderData.payment_method === 'bkash' ? 'বিকাশ পেমেন্ট' : 'ক্যাশ অন ডেলিভারি'}
+`;
+    if (orderData.payment_method === 'bkash') {
+        paymentDetails += `   • বিকাশ নাম্বার: \`${orderData.bkash_num}\`
+   • TrxID: \`${orderData.bkash_trx}\`
+`;
+    }
+
+    let discountText = orderData.bkash_discount > 0 ? `• বিকাশ ডিসকাউন্ট: -৳${orderData.bkash_discount}
+` : '';
+
+    const textMessage = `🛍️ *নতুন অর্ডার এসেছে!*
+🆔 *অর্ডার আইডি:* \`${orderData.order_id}\`
+
+👤 *গ্রাহকের তথ্য:*
+• নাম: ${orderData.name}
+• ফোন: ${orderData.phone}
+• ঠিকানা: ${orderData.address}
+• ডেলিভারি এরিয়া: ${orderData.delivery_area}
+
+${paymentDetails}
+📦 *অর্ডারকৃত আইটেম:*
+${itemsText}
+💰 *মূল্যের হিসাব:*
+• সাবটোটাল: ৳${orderData.subtotal}
+${discountText}• ডেলিভারি চার্জ: ৳${orderData.shipping}
+• *সর্বমোট: ৳${orderData.grand_total}*`;
+
+    fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: chatId, text: textMessage, parse_mode: 'Markdown' })
+    }).catch(() => {});
+}
+
+function handleOrderSubmit(e) {
+    e.preventDefault();
+
+    const remainingSecs = getRemainingCooldownSecs();
+    if (remainingSecs > 0) {
+        showCooldownModal(remainingSecs);
+        return;
+    }
+
+    if (cart.length === 0) {
+        showAlertModal('সতর্কতা', 'আপনার কার্ট খালি! দয়া করে অন্তত একটি প্রোডাক্ট যোগ করুন।');
+        return;
+    }
+
+    const name = document.getElementById('cust-name').value.trim();
+    const phone = document.getElementById('cust-phone').value.trim();
+    const address = document.getElementById('cust-address').value.trim();
+    const deliverySelect = document.getElementById('delivery-area');
+    const deliveryAreaText = deliverySelect.options[deliverySelect.selectedIndex].text;
+    const paymentMethod = document.querySelector('input[name="payment_method"]:checked').value;
+    let bkashNum = '';
+    let bkashTrx = '';
+
+    if (paymentMethod === 'bkash') {
+        bkashNum = document.getElementById('bkash-number').value.trim();
+        bkashTrx = document.getElementById('bkash-trxid').value.trim();
+        if (!bkashNum || !bkashTrx) {
+            showAlertModal('তথ্য অসম্পূর্ণ', 'দয়া করে পেমেন্টকৃত বিকাশ নাম্বার এবং ট্রানজেকশন আইডি (TrxID) প্রদান করুন।');
+            return;
+        }
+    }
+
+    const orderId = generateOrderId();
+    const subtotal = parseInt(document.getElementById('subtotal-val').innerText, 10) || 0;
+    const bkashDiscount = parseInt(document.getElementById('bkash-discount-val').innerText, 10) || 0;
+    const shipping = parseInt(document.getElementById('shipping-val').innerText, 10) || 0;
+    const grandTotal = parseInt(document.getElementById('grand-total-val').innerText, 10) || 0;
+
+    const now = new Date();
+    const createdAt = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')} ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
+
+    const newOrder = {
+        id: Date.now(),
+        order_id: orderId,
+        name,
+        phone,
+        address,
+        delivery_area: deliveryAreaText,
+        payment_method: paymentMethod,
+        bkash_num: bkashNum,
+        bkash_trx: bkashTrx,
+        items: [...cart],
+        subtotal,
+        bkash_discount: bkashDiscount,
+        shipping,
+        grand_total: grandTotal,
+        customer_ip: 'Client-Browser',
+        order_status: 'Pending',
+        steadfast_consignment_id: '',
+        steadfast_tracking_code: '',
+        created_at: createdAt
+    };
+
+    const existingOrders = loadOrdersData();
+    existingOrders.unshift(newOrder);
+    saveOrdersData(existingOrders);
+
+    sendOrderToTelegram(newOrder);
+
+    if (COOLDOWN_DURATION_MS > 0) {
+        localStorage.setItem('fashion_store_last_order_time', Date.now().toString());
+    }
+
+    document.getElementById('display-order-id').innerText = orderId;
+    document.getElementById('order-form').classList.add('hidden');
+    document.getElementById('success-msg').classList.remove('hidden');
+}
+
+function openTrackingModal() {
+    document.getElementById('tracking-modal').classList.add('active');
+}
+function closeTrackingModal() {
+    document.getElementById('tracking-modal').classList.remove('active');
+}
+function searchParcelByPhone() {
+    const phone = document.getElementById('track-phone-input').value.trim();
+    const resultArea = document.getElementById('tracking-results-area');
+    if (!phone) {
+        resultArea.innerHTML = '<p style="color:#dc2626; font-weight:600;">দয়া করে আপনার মোবাইল নাম্বার লিখুন।</p>';
+        return;
+    }
+
+    const allOrders = loadOrdersData();
+    const matches = allOrders.filter(o => String(o.phone || '').includes(phone));
+    if (!matches.length) {
+        resultArea.innerHTML = '<p style="color:#dc2626; font-weight:600;">এই নাম্বারে কোনো অর্ডার পাওয়া যায়নি!</p>';
+        return;
+    }
+
+    resultArea.innerHTML = matches.map(ord => {
+        const courierInfo = ord.steadfast_tracking_code
+            ? `<div style="margin-top:6px; padding:6px 10px; background:#eff6ff; border-radius:6px; border:1px dashed #3b82f6; font-size:13px;">
+                🚚 <b>Steadfast Tracking Code:</b> ${ord.steadfast_tracking_code}<br>
+                📡 <b>CID:</b> ${ord.steadfast_consignment_id || '-'}
+               </div>`
+            : `<div style="margin-top:6px; font-size:13px; color:#64748b;">⏳ পার্সেলটি প্যাকিং/প্রসেসিং পর্যায়ে আছে।</div>`;
+        return `
+            <div class="track-item-card">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
+                    <b style="color:#0f172a;">🆔 ${ord.order_id}</b>
+                    <span class="track-status-pill">${ord.order_status}</span>
+                </div>
+                <div style="font-size:13px; color:#334155;">
+                    <b>নাম:</b> ${ord.name} | <b>মোট বিল:</b> ৳${ord.grand_total}<br>
+                    <b>ঠিকানা:</b> ${ord.address}<br>
+                    <b>তারিখ:</b> ${ord.created_at}
+                </div>
+                ${courierInfo}
+            </div>
+        `;
+    }).join('');
+}
+
+function openModal() { document.getElementById('cart-modal').classList.add('active'); }
+function closeModal() { document.getElementById('cart-modal').classList.remove('active'); }
+function scrollToCheckout() { closeModal(); openOrderForm(); }
+function showAlertModal(title, desc) {
+    document.getElementById('alert-title').innerText = title;
+    document.getElementById('alert-desc').innerText = desc;
+    document.getElementById('alert-modal').classList.add('active');
+}
+function closeAlertModal() { document.getElementById('alert-modal').classList.remove('active'); }
+function toggleFaq(btn) { btn.parentElement.classList.toggle('active'); }
+
+function startTimer() {
+    let duration = (7 * 3600) + (39 * 60);
+    setInterval(() => {
+        let hours = Math.floor(duration / 3600);
+        let minutes = Math.floor((duration % 3600) / 60);
+        let seconds = duration % 60;
+        document.getElementById('offer-hours').innerText = hours < 10 ? '০' + hours : toBnNumerals(hours);
+        document.getElementById('offer-mins').innerText = minutes < 10 ? '০' + minutes : toBnNumerals(minutes);
+        document.getElementById('offer-secs').innerText = seconds < 10 ? '০' + seconds : toBnNumerals(seconds);
+        duration = duration > 0 ? duration - 1 : (7 * 3600) + (39 * 60);
+    }, 1000);
+}
+
+window.onload = function() {
+    applyDynamicSettings();
+    enableMediaAndScreenshotProtection();
+    renderProducts();
+    renderFaq();
+    startTimer();
+    checkCustomerSession();
+    removeNetlifyBadgeDom();
+    const badgeCleaner = setInterval(removeNetlifyBadgeDom, 500);
+    setTimeout(() => clearInterval(badgeCleaner), 5000);
+};
+</script>
+</body>
+</html>
